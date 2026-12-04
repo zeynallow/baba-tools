@@ -6,6 +6,7 @@ import {editorTool} from './editor.js';
 import {compareTool} from './compare.js';
 import {notesTool} from './notes.js';
 import {LOGO256} from './logo.js';
+import {notes as notesStore, folderSupported, browserOnlyChosen, chooseFolder, keepBrowserOnly} from './notesdb.js';
 
 // ---------- tool registry (add new tools here)
 const TOOLS = [jsonTool, editorTool, notesTool, mdTool, b64Tool, compareTool];
@@ -279,6 +280,19 @@ async function initDesktop() {
   } catch (e) { console.warn(e); }
 }
 
+// ---------- web: on first launch ask where the notes database (baba.db) lives
+async function firstRunFolder() {
+  if (window.claude || !folderSupported()) return;
+  await notesStore.ready;
+  if (notesStore.folder !== 'none' || browserOnlyChosen()) return;
+  const r = await modal({title: 'Where should Baba keep your notes?',
+    html: `<div>Choose a folder on your computer. Baba creates <b>baba.db</b> (a normal SQLite file) there, saves every change to it and reads it each time it starts. It never leaves your computer.</div>
+      <div style="color:var(--muted)">Tip: pick a folder you back up (Documents, OneDrive…). Your browser may ask once more after a restart — choose “Allow on every visit”.</div>`,
+    actions: [{label: 'Later', value: 'later'}, {label: 'Keep in browser only', value: 'browser'}, {label: 'Choose folder…', primary: true, value: 'pick'}]});
+  if (r === 'browser') keepBrowserOnly();
+  if (r === 'pick') { try { const n = await chooseFolder(); toast('Notes are saved in ' + n + '/baba.db'); } catch (e) { if (e?.name !== 'AbortError') toast(e.message, 'err'); } }
+}
+
 // ---------- boot
 (async () => {
   const snap = await store.get('ws');
@@ -295,4 +309,5 @@ async function initDesktop() {
   restoring = false;
   renderTabs();
   initDesktop();
+  firstRunFolder();
 })();

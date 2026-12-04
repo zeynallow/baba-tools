@@ -239,6 +239,9 @@ select.sel{height:28px;border-radius:7px;border:1px solid var(--line2);backgroun
 .pane-h .cnt{font:500 11px var(--mono);color:var(--muted2);font-weight:500}
 @media (max-width:900px){.panes3{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(3,minmax(0,1fr))}.panes3>.vr{display:none}}
 /* notes */
+.nbanner{display:flex;align-items:center;gap:14px;padding:10px 14px 10px 18px;background:var(--accent-bg);border-bottom:1px solid var(--accent);color:var(--ink);flex:none;flex-wrap:wrap}
+.nbanner.warn{background:rgba(255,198,92,.12);border-color:var(--warn)}
+.nbanner span{flex:1;min-width:240px}
 .notes{flex:1;display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);min-height:0}
 .nside{display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--panel);min-height:0}
 .nside-h{display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--line)}

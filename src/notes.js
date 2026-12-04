@@ -1,5 +1,5 @@
 import {$, $$, esc, debounce, toast, copyText, saveOut, makeEditor, wireZoom, clampFs, confirmBox, fileDialog, cap, hasFs, MOD} from './core.js';
-import {notes, createNote, updateNote, deleteNote, connectFile, disconnectFile, flushNotes, saveNow, exportBytes, importBytes} from './notesdb.js';
+import {notes, createNote, updateNote, deleteNote, connectFile, disconnectFile, flushNotes, saveNow, exportBytes, importBytes, chooseFolder, reconnectFolder, keepBrowserOnly, folderSupported, browserOnlyChosen} from './notesdb.js';
 import {modal, pickFiles} from './core.js';
 import {renderMd, docCss} from './md.js';
 
@@ -13,6 +13,7 @@ export const notesTool = {
   create(el, st, ctx) {
     const s = {sel: st.sel || null, q: '', preview: !!st.preview, fs: st.fs || 14};
     el.innerHTML = `
+<div class="nbanner" data-banner hidden></div>
 <div class="notes">
   <aside class="nside">
     <div class="nside-h"><input class="inp" data-q placeholder="Search notes…" aria-label="Search notes"><button class="btn primary icon" data-a="new" title="New note (Alt+N)">+</button></div>
@@ -65,11 +66,17 @@ export const notesTool = {
     }
     function renderStatus() {
       const st = $('[data-s=store]', el);
-      const where = notes.mode === 'file' ? `SQLite · ${notes.path}` : window.claude ? 'Saved in this app’s browser storage' : 'Stored only on this device — private to you';
+      const where = notes.mode === 'file' ? `SQLite · ${notes.path}` : notes.mode === 'folder' ? `SQLite · ${notes.path} — on your disk, private to you` : window.claude ? 'Saved in this app’s browser storage' : 'Only in this browser’s storage';
+      const bn = $('[data-banner]', el);
+      if (!window.claude && notes.folder === 'prompt') { bn.hidden = false; bn.className = 'nbanner warn'; bn.innerHTML = `<span>Baba needs your permission to open your notes folder <b>${esc((notes.path || '').split('/')[0])}</b>. Changes are kept in the browser until then.</span><button class="btn primary" data-a="reconnect">Open notes folder</button>`; }
+      else if (!window.claude && notes.folder === 'none' && folderSupported()) { bn.hidden = false; bn.className = 'nbanner'; bn.innerHTML = `<span>Your notes are only in this browser’s storage, which can be cleared. Choose a folder and Baba keeps <b>baba.db</b> there.</span><button class="btn primary" data-a="pickfolder">Choose folder…</button>`; }
+      else if (!window.claude && notes.folder === 'unsupported') { bn.hidden = false; bn.className = 'nbanner'; bn.innerHTML = `<span>This browser can’t save to a folder. Use Chrome or Edge, or back up with <b>Export .db</b>.</span>`; }
+      else bn.hidden = true;
       const state = notes.status === 'dirty' ? 'saving…' : notes.status === 'error' ? '' : notes.savedAt ? 'saved ' + notes.savedAt.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'}) : '';
       st.innerHTML = `<span class="${notes.status === 'error' ? 'err' : notes.mode === 'file' ? 'ok' : ''}"><span class="dot"></span>${esc(where)}</span>${state ? ' · ' + esc(state) : ''}${notes.error ? ` · <span class="warn">${esc(notes.error)}</span>` : ''}${notes.mode !== 'file' && cap.desktop?.fs ? ' · <button class="link" data-a="connect">save to a SQLite file on disk</button>' : ''}`;
+      $('[data-a=db]', el).textContent = notes.mode === 'folder' ? 'Change folder…' : 'Database…';
       $('[data-s=count]', el).textContent = `${notes.list.length} note${notes.list.length === 1 ? '' : 's'}`;
-      $('[data-a=db]', el).hidden = !hasFs();
+      $('[data-a=db]', el).hidden = !hasFs() && !folderSupported();
     }
     function openNote(id) {
       s.sel = id; const n = cur(); ctx.changed();
@@ -109,7 +116,10 @@ export const notesTool = {
         catch (e) { toast('Import failed: ' + e.message, 'err'); }
       },
       connect: async () => { try { const p = await connectFile(); toast('Notes saved to ' + p); } catch (e) { toast(e.message, 'err'); } },
+      pickfolder: async () => { try { const n = await chooseFolder(); toast('Notes are saved in ' + n + '/baba.db'); openNote(s.sel || sorted()[0]?.id || null); } catch (e) { if (e?.name !== 'AbortError') toast(e.message, 'err'); } },
+      reconnect: async () => { try { const n = await reconnectFolder(); toast('Opened ' + n + '/baba.db'); openNote(s.sel || sorted()[0]?.id || null); } catch (e) { if (e?.name !== 'AbortError') toast(e.message, 'err'); } },
       db: async () => {
+        if (!window.claude && folderSupported()) return actions.pickfolder();
         const p = await fileDialog({mode: 'save', name: 'baba.db', start: notes.path ? notes.path.replace(/[\\/][^\\/]*$/, '') : undefined});
         if (!p) return; try { await connectFile(p); toast('Notes database: ' + p); } catch (e) { toast(e.message, 'err'); }
       },

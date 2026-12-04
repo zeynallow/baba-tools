@@ -5,7 +5,12 @@ import {cap, hasFs, joinPath, dirName, debounce, uid} from './core.js';
 
 const LS_PATH = 'baba.notesPath';
 let SQL = null, sqlFailed = false;
-export const notes = {list: [], ready: null, mode: 'browser', path: '', status: '', savedAt: null, error: '', listeners: new Set()};
+export const notes = {list: [], ready: null, mode: 'browser', path: '', status: '', savedAt: null, error: '', listeners: new Set(),
+  folder: 'none'}; // web: 'none' (not chosen) | 'prompt' (chosen, needs a click to re-allow) | 'granted' | 'unsupported'
+const DBNAME = 'baba.db', LS_BROWSER_ONLY = 'baba.browserOnly';
+let dirHandle = null;
+export const folderSupported = () => !window.claude && typeof window.showDirectoryPicker === 'function';
+export const browserOnlyChosen = () => { try { return localStorage.getItem(LS_BROWSER_ONLY) === '1'; } catch { return false; } };
 const emit = () => notes.listeners.forEach(f => { try { f(); } catch {} });
 
 // ---- tiny idb
@@ -93,6 +98,10 @@ export async function saveNow() {
       const bytes = await toBytes(snapshot);
       await idb.set('db', bytes);
       if (notes.mode === 'file' && hasFs()) await cap.desktop.fs.writeFile(notes.path, bytes);
+      if (notes.mode === 'folder' && dirHandle) {
+        try { await writeFolder(bytes); }
+        catch (e) { notes.mode = 'browser'; notes.folder = 'prompt'; throw new Error('could not write to the notes folder (' + e.message + '). Click “Open notes folder” to reconnect'); }
+      }
       notes.savedAt = new Date(); notes.status = 'saved'; notes.error = sqlFailed ? notes.error : '';
     } catch (e) { notes.status = 'error'; notes.error = 'Save failed: ' + e.message; }
     emit();
@@ -101,10 +110,54 @@ export async function saveNow() {
 }
 const saveSoon = debounce(saveNow, 900);
 
+// ---- web: the notes database lives in a folder the user picked (File System Access API)
+async function readFolder() {
+  const fh = await dirHandle.getFileHandle(DBNAME).catch(() => null); if (!fh) return [];
+  const f = await fh.getFile(); return fromBytes(new Uint8Array(await f.arrayBuffer()));
+}
+async function writeFolder(bytes) {
+  const fh = await dirHandle.getFileHandle(DBNAME, {create: true});
+  const w = await fh.createWritable(); await w.write(bytes); await w.close();
+}
+async function attachFolder() {
+  const disk = await readFolder();
+  notes.list = merge(disk, notes.list);
+  notes.mode = 'folder'; notes.folder = 'granted'; notes.path = dirHandle.name + '/' + DBNAME; notes.error = '';
+  await saveNow(); emit();
+}
+/** pick (or change) the folder; must run from a click */
+export async function chooseFolder() {
+  const h = await window.showDirectoryPicker({id: 'baba-notes', mode: 'readwrite', startIn: 'documents'});
+  dirHandle = h; await idb.set('dir', h);
+  try { localStorage.removeItem(LS_BROWSER_ONLY); } catch {}
+  await attachFolder();
+  return h.name;
+}
+/** re-allow access to the folder chosen before (browsers ask again after a restart unless "Allow on every visit") */
+export async function reconnectFolder() {
+  if (!dirHandle) return chooseFolder();
+  const p = await dirHandle.requestPermission({mode: 'readwrite'});
+  if (p !== 'granted') throw new Error('Access to the notes folder was not allowed');
+  await attachFolder(); return dirHandle.name;
+}
+export function keepBrowserOnly() { try { localStorage.setItem(LS_BROWSER_ONLY, '1'); } catch {} emit(); }
+
 notes.ready = (async () => {
   if (!window.claude) persistStorage();
   try { const bytes = await idb.get('db'); if (bytes) notes.list = await fromBytes(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)); } catch (e) { notes.error = e.message; }
   await cap.ready;
+  if (!window.claude) {
+    if (!folderSupported()) notes.folder = 'unsupported';
+    else {
+      dirHandle = await idb.get('dir');
+      if (dirHandle) {
+        notes.path = dirHandle.name + '/' + DBNAME;
+        try { if (await dirHandle.queryPermission({mode: 'readwrite'}) === 'granted') await attachFolder(); else notes.folder = 'prompt'; }
+        catch (e) { notes.folder = 'prompt'; notes.error = e.message; }
+      }
+    }
+    emit(); return;
+  }
   // auto-reconnect to the disk file when disk access is already granted
   try {
     if (hasFs() && await cap.desktop.permissions.state('full-access') === 'granted') await connectFile(localStorage.getItem(LS_PATH) || undefined);
