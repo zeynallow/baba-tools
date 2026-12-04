@@ -248,7 +248,7 @@ export const editorTool = {
       function apply(lines, o) { lines = o.trim ? lines.map(x => x.trim()) : lines.slice(); if (o.skip) lines = lines.filter(x => x.length); const tail = o.suf.replace(/[,;]\s*$/, ''); return lines.map((x, i) => o.pre + x + (o.lastNo && i === lines.length - 1 ? tail : o.suf)); }
     }
     async function joinLines() {
-      const sepv = await modal({title: 'Join lines', html: `<label class="field"><span>Separator (\\n and \\t allowed)</span><input class="inp" value=", "></label>`, actions: [{label: 'Cancel', value: null}, {label: 'Join', primary: true, value: c => $('input', c.box).value}]});
+      const sepv = await modal({title: 'Join lines', html: `<label class="field"><span>Separator — leave empty to join directly (\\n and \\t allowed)</span><input class="inp" value="" placeholder="nothing"></label>`, actions: [{label: 'Cancel', value: null}, {label: 'Join', primary: true, value: c => $('input', c.box).value}]});
       if (sepv == null) return; const sp = sepv.replace(/\\n/g, '\n').replace(/\\t/g, '\t');
       lineOp(l => [l.filter(x => x.trim().length).join(sp)]);
     }
