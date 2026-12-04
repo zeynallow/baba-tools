@@ -6,7 +6,7 @@ import {cap, hasFs, joinPath, dirName, debounce, uid} from './core.js';
 const LS_PATH = 'baba.notesPath';
 let SQL = null, sqlFailed = false;
 export const notes = {list: [], ready: null, mode: 'browser', path: '', status: '', savedAt: null, error: '', listeners: new Set(),
-  folder: 'none'}; // web: 'none' (not chosen) | 'prompt' (chosen, needs a click to re-allow) | 'granted' | 'unsupported'
+  folder: 'none', prefs: {tools: [], cmds: []}}; // web: 'none' (not chosen) | 'prompt' (chosen, needs a click to re-allow) | 'granted' | 'unsupported'
 const DBNAME = 'baba.db', LS_BROWSER_ONLY = 'baba.browserOnly';
 let dirHandle = null;
 export const folderSupported = () => !window.claude && typeof window.showDirectoryPicker === 'function';
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);`;
 
 async function toBytes(list) {
   const S = await getSql();
-  if (!S) return new TextEncoder().encode(JSON.stringify({format: 'baba-notes', version: 1, notes: list}, null, 1));
+  if (!S) return new TextEncoder().encode(JSON.stringify({format: 'baba-notes', version: 1, notes: list, prefs: notes.prefs}, null, 1));
   const db = new S.Database();
   db.exec(SCHEMA);
   db.exec('BEGIN');
@@ -49,6 +49,7 @@ async function toBytes(list) {
   st.free();
   db.run('INSERT OR REPLACE INTO meta VALUES (?,?)', ['app', 'Baba']);
   db.run('INSERT OR REPLACE INTO meta VALUES (?,?)', ['schema', '1']);
+  db.run('INSERT OR REPLACE INTO meta VALUES (?,?)', ['prefs', JSON.stringify(notes.prefs)]);
   db.exec('COMMIT');
   const out = db.export(); db.close(); return out;
 }
@@ -59,11 +60,20 @@ async function fromBytes(bytes) {
     const S = await getSql(); if (!S) throw new Error('This notes file is SQLite but the SQLite engine is unavailable');
     const db = new S.Database(bytes);
     const res = db.exec('SELECT id,title,body,tags,pinned,created,updated FROM notes');
+    let prefs = null; try { const m = db.exec("SELECT v FROM meta WHERE k='prefs'"); if (m[0]?.values?.[0]) prefs = JSON.parse(m[0].values[0][0]); } catch {}
     db.close();
-    return (res[0]?.values || []).map(([id, title, body, tags, pinned, created, updated]) => ({id, title, body, tags, pinned: !!pinned, created, updated}));
+    const list = (res[0]?.values || []).map(([id, title, body, tags, pinned, created, updated]) => ({id, title, body, tags, pinned: !!pinned, created, updated}));
+    list.prefs = prefs; return list;
   }
-  const j = JSON.parse(new TextDecoder().decode(bytes)); return Array.isArray(j) ? j : j.notes || [];
+  const j = JSON.parse(new TextDecoder().decode(bytes)); const list = Array.isArray(j) ? j : j.notes || []; list.prefs = j.prefs || null; return list;
 }
+// pins (tools + commands) live in the same database, in meta('prefs')
+function mergePrefs(a, b) {
+  if (!b) return a; const key = c => c.tool + '\u0000' + c.label;
+  const cmds = [...a.cmds]; for (const c of b.cmds || []) if (!cmds.some(x => key(x) === key(c))) cmds.push(c);
+  return {tools: [...new Set([...a.tools, ...(b.tools || [])])], cmds};
+}
+export function setPrefs(p) { notes.prefs = {tools: p.tools || [], cmds: p.cmds || []}; notes.status = 'dirty'; emit(); saveSoon(); }
 function merge(a, b) {
   const m = new Map(); for (const n of [...a, ...b]) { const o = m.get(n.id); if (!o || (n.updated || 0) > (o.updated || 0)) m.set(n.id, n); }
   return [...m.values()];
@@ -81,7 +91,7 @@ export async function connectFile(path) {
   path = path || localStorage.getItem(LS_PATH) || await defaultPath();
   await fs.mkdir(dirName(path), {recursive: true});
   let fromDisk = [];
-  if (await fs.exists(path)) { const b64 = await fs.readFile(path, 'base64'); const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); fromDisk = await fromBytes(u); }
+  if (await fs.exists(path)) { const b64 = await fs.readFile(path, 'base64'); const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); fromDisk = await fromBytes(u); notes.prefs = mergePrefs(notes.prefs, fromDisk.prefs); }
   notes.list = merge(fromDisk, notes.list);
   notes.mode = 'file'; notes.path = path; try { localStorage.setItem(LS_PATH, path); } catch {}
   await saveNow();
@@ -121,6 +131,7 @@ async function writeFolder(bytes) {
 }
 async function attachFolder() {
   const disk = await readFolder();
+  notes.prefs = mergePrefs(notes.prefs, disk.prefs);
   notes.list = merge(disk, notes.list);
   notes.mode = 'folder'; notes.folder = 'granted'; notes.path = dirHandle.name + '/' + DBNAME; notes.error = '';
   await saveNow(); emit();
@@ -144,7 +155,7 @@ export function keepBrowserOnly() { try { localStorage.setItem(LS_BROWSER_ONLY, 
 
 notes.ready = (async () => {
   if (!window.claude) persistStorage();
-  try { const bytes = await idb.get('db'); if (bytes) notes.list = await fromBytes(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)); } catch (e) { notes.error = e.message; }
+  try { const bytes = await idb.get('db'); if (bytes) { const l = await fromBytes(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)); notes.list = l; notes.prefs = mergePrefs(notes.prefs, l.prefs); } } catch (e) { notes.error = e.message; }
   await cap.ready;
   if (!window.claude) {
     if (!folderSupported()) notes.folder = 'unsupported';
@@ -182,6 +193,7 @@ export async function exportBytes() { await notes.ready; return {bytes: await to
 /** import a .db (SQLite) or .json file; mode 'merge' (newer edit wins) or 'replace' */
 export async function importBytes(bytes, mode = 'merge') {
   const incoming = await fromBytes(bytes);
+  notes.prefs = mergePrefs(notes.prefs, incoming.prefs);
   const valid = incoming.filter(n => n && n.id && typeof n.body === 'string');
   notes.list = mode === 'replace' ? valid : merge(notes.list, valid);
   notes.status = 'dirty'; emit(); await saveNow();

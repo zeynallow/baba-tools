@@ -6,10 +6,11 @@ import {editorTool} from './editor.js';
 import {compareTool} from './compare.js';
 import {notesTool} from './notes.js';
 import {LOGO256} from './logo.js';
-import {notes as notesStore, folderSupported, browserOnlyChosen, chooseFolder, keepBrowserOnly} from './notesdb.js';
+import {notes as notesStore, folderSupported, browserOnlyChosen, chooseFolder, keepBrowserOnly, setPrefs} from './notesdb.js';
+import {excelTool} from './excel.js';
 
 // ---------- tool registry (add new tools here)
-const TOOLS = [jsonTool, editorTool, notesTool, mdTool, b64Tool, compareTool];
+const TOOLS = [jsonTool, editorTool, excelTool, notesTool, mdTool, b64Tool, compareTool];
 const toolById = id => TOOLS.find(t => t.id === id);
 
 // ---------- tiny IndexedDB store
@@ -107,6 +108,20 @@ tabsEl.addEventListener('drop', e => {
   const [m] = ws.tabs.splice(a, 1); ws.tabs.splice(b, 0, m); dragTab = null; renderTabs(); persistSoon();
 });
 
+// ---------- pins (saved in the user's own baba.db)
+const pins = () => notesStore.prefs;
+const isPinnedTool = id => pins().tools.includes(id);
+const isPinnedCmd = (tool, label) => pins().cmds.some(c => c.tool === tool && c.label === label);
+function togglePinTool(id) { const p = pins(); setPrefs({...p, tools: isPinnedTool(id) ? p.tools.filter(x => x !== id) : [...p.tools, id]}); toast(isPinnedTool(id) ? 'Pinned to the top' : 'Unpinned'); }
+function togglePinCmd(tool, label) { const p = pins(); setPrefs({...p, cmds: isPinnedCmd(tool, label) ? p.cmds.filter(c => !(c.tool === tool && c.label === label)) : [...p.cmds, {tool, label}]}); toast(isPinnedCmd(tool, label) ? 'Action pinned' : 'Unpinned'); }
+function runPinnedCmd(c) {
+  const t = (active()?.tool === c.tool && active()) || ws.tabs.find(x => x.tool === c.tool) || openTool(c.tool);
+  if (!t) return; activate(t.id);
+  setTimeout(() => { const cmd = t.inst.commands?.().find(x => x[0] === c.label); if (cmd) cmd[1](); else toast('“' + c.label + '” is not available right now'); }, 80);
+}
+notesStore.listeners.add(debounce(() => { if (ws.active === 'home') renderHome(); }, 120));
+const PIN_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 2h4l-.5 4 2.5 2.5H4L6.5 6zM8 8.5V14"/></svg>';
+
 // ---------- home (tool rack)
 const home = document.createElement('section'); home.className = 'view home'; home.id = 'home'; views.append(home);
 function renderHome() {
@@ -114,7 +129,9 @@ function renderHome() {
   home.innerHTML = `<div class="home-in">
     <h1>Your bench. <b>Every tool</b> one click away.</h1>
     <p class="sub">Open as many tools as you like — each one gets its own tab up top, keeps its content, and is still there when you come back.</p>
-    <div class="rack">${TOOLS.map(t => `<button class="card" data-new="${t.id}" style="--c:${t.color}">
+    ${pins().cmds.length ? `<h2 class="first">Pinned actions</h2><div class="open-list pinned">${pins().cmds.map((c, i) => { const d = toolById(c.tool); return d ? `<button data-pcmd="${i}" title="${esc(d.title)}"><span class="ti" style="background:${d.color};width:20px;height:20px;border-radius:5px;display:grid;place-items:center;font:700 9px var(--mono);color:#fff">${esc(d.glyph)}</span>${esc(c.label)}<span class="unpin" data-unpcmd="${i}" title="Unpin">×</span></button>` : ''; }).join('')}</div><h2>Tools</h2>` : ''}
+    <div class="rack">${[...TOOLS].sort((a, b) => isPinnedTool(b.id) - isPinnedTool(a.id) || (isPinnedTool(a.id) ? pins().tools.indexOf(a.id) - pins().tools.indexOf(b.id) : 0)).map(t => `<button class="card ${isPinnedTool(t.id) ? 'pinned' : ''}" data-new="${t.id}" style="--c:${t.color}">
+      <span class="pin ${isPinnedTool(t.id) ? 'on' : ''}" data-pin="${t.id}" role="button" title="${isPinnedTool(t.id) ? 'Unpin' : 'Pin to the top'}">${PIN_SVG}</span>
       ${counts(t.id) ? `<span class="open-n">${counts(t.id)} open</span>` : ''}
       <span class="ic">${esc(t.glyph)}</span><h3>${esc(t.title)}</h3><p>${esc(t.desc)}</p>
       <span class="feat">${t.feats.map(f => `<span>${esc(f)}</span>`).join('')}</span></button>`).join('')}</div>
@@ -130,6 +147,9 @@ function renderHome() {
   updateInstall();
 }
 home.addEventListener('click', e => {
+  const pin = e.target.closest('[data-pin]'); if (pin) { e.stopPropagation(); togglePinTool(pin.dataset.pin); renderHome(); return; }
+  const up = e.target.closest('[data-unpcmd]'); if (up) { e.stopPropagation(); const c = pins().cmds[+up.dataset.unpcmd]; togglePinCmd(c.tool, c.label); renderHome(); return; }
+  const pc = e.target.closest('[data-pcmd]'); if (pc) { runPinnedCmd(pins().cmds[+pc.dataset.pcmd]); return; }
   const n = e.target.closest('[data-new]'); if (n) { openTool(n.dataset.new); return; }
   const g = e.target.closest('[data-go]'); if (g) activate(g.dataset.go);
   if (e.target.closest('#installBtn')) doInstall();
@@ -138,10 +158,12 @@ home.addEventListener('click', e => {
 // ---------- command palette
 function paletteItems() {
   const items = [];
-  for (const t of TOOLS) items.push({label: 'New ' + t.title, glyph: t.glyph, color: t.color, run: () => openTool(t.id)});
+  for (const c of pins().cmds) { const d = toolById(c.tool); if (d) items.push({label: c.label, glyph: d.glyph, color: d.color, hint: d.name, run: () => runPinnedCmd(c), pin: {tool: c.tool, label: c.label}, pinned: true}); }
+  for (const t of TOOLS) items.push({label: 'New ' + t.title, glyph: t.glyph, color: t.color, run: () => openTool(t.id), pinTool: t.id, pinned: isPinnedTool(t.id)});
   ws.tabs.forEach((t, i) => { const d = toolById(t.tool); items.push({label: 'Go to tab: ' + t.title, glyph: d.glyph, color: d.color, hint: i < 9 ? 'Alt+' + (i + 1) : '', run: () => activate(t.id)}); });
   const a = active();
-  if (a?.inst.commands) { const d = toolById(a.tool); for (const [label, run, hint] of a.inst.commands()) items.push({label, run, hint, glyph: d.glyph, color: d.color}); }
+  if (a?.inst.commands) { const d = toolById(a.tool); for (const [label, run, hint] of a.inst.commands()) if (!isPinnedCmd(a.tool, label)) items.push({label, run, hint, glyph: d.glyph, color: d.color, pin: {tool: a.tool, label}}); }
+  items.sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0));
   items.push({label: 'Home — all tools', run: () => activate('home'), hint: 'Alt+0'});
   items.push({label: 'Toggle light / dark', run: toggleTheme});
   if (pwaPrompt) items.push({label: 'Install Baba as an app', run: doInstall});
@@ -159,7 +181,9 @@ function openPalette() {
   ov.innerHTML = `<div class="palette"><input placeholder="Type a command or tool…" aria-label="Command"><ul></ul></div>`;
   ov.classList.add('on');
   const inp = $('input', ov), ul = $('ul', ov);
-  const draw = () => { ul.innerHTML = list.map((it, i) => `<li class="${i === sel ? 'on' : ''}" data-i="${i}">${it.glyph ? `<span class="ti" style="background:${it.color}">${esc(it.glyph)}</span>` : '<span class="ti">›</span>'}${esc(it.label)}${it.hint ? `<small>${esc(it.hint)}</small>` : ''}</li>`).join('') || '<li>No match</li>'; ul.querySelector('.on')?.scrollIntoView({block: 'nearest'}); };
+  const canPin = it => it.pin || it.pinTool;
+  const draw = () => { ul.innerHTML = list.map((it, i) => `<li class="${i === sel ? 'on' : ''}" data-i="${i}">${it.glyph ? `<span class="ti" style="background:${it.color}">${esc(it.glyph)}</span>` : '<span class="ti">›</span>'}${esc(it.label)}${it.hint ? `<small>${esc(it.hint)}</small>` : ''}${canPin(it) ? `<span class="pp ${it.pinned ? 'on' : ''}" data-pp="${i}" title="${it.pinned ? 'Unpin' : 'Pin to the top'} (Alt+P)">${PIN_SVG}</span>` : ''}</li>`).join('') || '<li>No match</li>'; ul.querySelector('.on')?.scrollIntoView({block: 'nearest'}); };
+  const togglePin = i => { const it = list[i]; if (!it) return; if (it.pinTool) togglePinTool(it.pinTool); else togglePinCmd(it.pin.tool, it.pin.label); it.pinned = !it.pinned; draw(); if (ws.active === 'home') renderHome(); };
   const close = () => { ov.classList.remove('on'); ov.innerHTML = ''; ov.onmousedown = null; };
   const runIt = i => { const it = list[i]; close(); if (it) setTimeout(() => it.run(), 0); };
   inp.oninput = () => { const q = inp.value.trim(); list = all.map(it => [it, score(it.label, q)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).map(x => x[0]); sel = 0; draw(); };
@@ -167,10 +191,11 @@ function openPalette() {
     if (e.key === 'ArrowDown') { sel = Math.min(list.length - 1, sel + 1); draw(); e.preventDefault(); }
     else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
     else if (e.key === 'Enter') { runIt(sel); e.preventDefault(); }
+    else if (e.altKey && e.code === 'KeyP') { togglePin(sel); e.preventDefault(); }
     else if (e.key === 'Escape') { close(); active()?.inst.focus?.(); e.preventDefault(); }
     e.stopPropagation();
   };
-  ul.onclick = e => { const li = e.target.closest('li[data-i]'); if (li) runIt(+li.dataset.i); };
+  ul.onclick = e => { const pp = e.target.closest('[data-pp]'); if (pp) { e.stopPropagation(); togglePin(+pp.dataset.pp); inp.focus(); return; } const li = e.target.closest('li[data-i]'); if (li) runIt(+li.dataset.i); };
   ov.onmousedown = e => { if (e.target === ov) close(); };
   draw(); inp.focus();
 }
