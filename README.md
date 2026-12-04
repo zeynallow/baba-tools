@@ -1,6 +1,6 @@
 # Baba
 
-A developer toolbox in one window: JSON formatter, multi-cursor text editor, Excel viewer, notes, Markdown → PDF/HTML, Base64 / PDF viewer / URL / JWT, and list & text compare.
+A developer toolbox in one window: JSON formatter, multi-cursor text editor, Excel (open, create, edit, filter), notes, Markdown → PDF/HTML, Base64 / PDF viewer / URL / JWT, and list & text compare.
 
 **Use it:** https://zeynallow.github.io/baba-tools/ — in Chrome or Edge, click **Install** in the address bar to run it as an app. Works offline and updates itself.
 
