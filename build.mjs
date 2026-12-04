@@ -13,7 +13,11 @@ await build({
 copyFileSync('index.html', 'dist/index.html');
 copyFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.js', 'dist/pdf.worker.min.js');
 writeFileSync('dist/sqlwasm.js', `window.__BABA_SQL_WASM="${readFileSync('node_modules/sql.js/dist/sql-wasm.wasm').toString('base64')}";`);
-copyFileSync('node_modules/@e965/xlsx/dist/xlsx.full.min.js', 'dist/xlsx.js');
+// SheetJS (Excel reader), loaded on demand. Made pure ASCII text (control bytes escaped) so every host serves it as text.
+{
+  const r = await build({entryPoints: ['node_modules/@e965/xlsx/dist/xlsx.full.min.js'], charset: 'ascii', minifyWhitespace: true, write: false, logLevel: 'warning'});
+  writeFileSync('dist/xlsx.js', r.outputFiles[0].text.replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\uffff]/g, ch => '\\x' + ch.charCodeAt(0).toString(16).padStart(2, '0')));
+}
 copyFileSync('assets/icon-192.png', 'dist/icon-192.png');
 copyFileSync('assets/icon-512.png', 'dist/icon-512.png');
 
